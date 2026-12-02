@@ -1,0 +1,149 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TraceStatus {
+  success
+  error
+  timeout
+  cancelled
+}
+
+enum EvaluationStatus {
+  pending
+  running
+  completed
+  failed
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String?
+  apiKeys      ApiKey[]
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model ApiKey {
+  id        String    @id @default(cuid())
+  key       String    @unique
+  name      String
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lastUsed  DateTime?
+  createdAt DateTime  @default(now())
+  revokedAt DateTime?
+
+  @@index([key])
+}
+
+model Trace {
+  id            String      @id @default(cuid())
+  traceId       String      @unique // external id from client
+  prompt        String
+  completion    String?
+  model         String
+  provider      String      // openai, gemini, groq, ollama, anthropic, etc.
+  status        TraceStatus @default(success)
+  latencyMs     Int         @default(0)
+  inputTokens   Int         @default(0)
+  outputTokens  Int         @default(0)
+  totalTokens   Int         @default(0)
+  costUsd       Float       @default(0)
+  errorMessage  String?
+  toolCalls     Json?       // array of { name, arguments, result?, latencyMs? }
+  tags          String[]    @default([])
+  metadata      Json?       // arbitrary key-value
+  sessionId     String?
+  userId        String?     // end-user id if available
+  promptVersion String?     // for A/B comparison
+  createdAt     DateTime    @default(now())
+
+  @@index([model])
+  @@index([provider])
+  @@index([status])
+  @@index([createdAt])
+  @@index([tags])
+  @@index([promptVersion])
+  @@index([sessionId])
+}
+
+model PromptVersion {
+  id          String   @id @default(cuid())
+  name        String
+  version     String
+  template    String
+  description String?
+  tags        String[] @default([])
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([name, version])
+}
+
+model EvaluationDataset {
+  id          String              @id @default(cuid())
+  name        String
+  description String?
+  items       EvaluationItem[]
+  runs        EvaluationRun[]
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+}
+
+model EvaluationItem {
+  id        String             @id @default(cuid())
+  datasetId String
+  dataset   EvaluationDataset  @relation(fields: [datasetId], references: [id], onDelete: Cascade)
+  question  String
+  context   String?            // retrieved context / ground truth documents
+  answer    String?            // expected / reference answer
+  metadata  Json?
+  createdAt DateTime           @default(now())
+
+  @@index([datasetId])
+}
+
+model EvaluationRun {
+  id          String             @id @default(cuid())
+  datasetId   String
+  dataset     EvaluationDataset  @relation(fields: [datasetId], references: [id])
+  name        String
+  status      EvaluationStatus   @default(pending)
+  model       String?
+  provider    String?
+  promptVersion String?
+  config      Json?              // metric weights, thresholds, etc.
+  results     Json?              // aggregated metrics
+  itemResults EvaluationResult[]
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime           @default(now())
+
+  @@index([datasetId])
+  @@index([status])
+}
+
+model EvaluationResult {
+  id              String        @id @default(cuid())
+  runId           String
+  run             EvaluationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  itemId          String?
+  question        String
+  generatedAnswer String?
+  context         String?
+  metrics         Json          // { faithfulness: 0.82, relevance: 0.91, ... }
+  latencyMs       Int?
+  costUsd         Float?
+  createdAt       DateTime      @default(now())
+
+  @@index([runId])
+}
