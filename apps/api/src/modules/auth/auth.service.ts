@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException, ConflictException } from '@nestjs/common';
+import { Injectable, UnauthorizedException, ConflictException, NotFoundException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
@@ -25,7 +25,6 @@ export class AuthService {
       },
     });
 
-    // Create a default API key
     const apiKey = await this.createApiKey(user.id, 'default');
 
     return {
@@ -72,8 +71,29 @@ export class AuthService {
 
   async listApiKeys(userId: string) {
     return this.prisma.apiKey.findMany({
-      where: { userId, revokedAt: null },
-      select: { id: true, name: true, key: true, lastUsed: true, createdAt: true },
+      where: { userId },
+      select: {
+        id: true,
+        name: true,
+        key: true,
+        lastUsed: true,
+        createdAt: true,
+        revokedAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async revokeApiKey(userId: string, keyId: string) {
+    const existing = await this.prisma.apiKey.findFirst({
+      where: { id: keyId, userId },
+    });
+    if (!existing) throw new NotFoundException('API key not found');
+    if (existing.revokedAt) return existing;
+
+    return this.prisma.apiKey.update({
+      where: { id: keyId },
+      data: { revokedAt: new Date() },
     });
   }
 

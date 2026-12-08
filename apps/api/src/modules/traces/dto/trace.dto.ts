@@ -124,6 +124,11 @@ export class TraceQueryDto {
   @IsEnum(TraceStatusDto)
   status?: TraceStatusDto;
 
+  @ApiPropertyOptional({ description: 'Full-text search on prompt/completion' })
+  @IsOptional()
+  @IsString()
+  q?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()

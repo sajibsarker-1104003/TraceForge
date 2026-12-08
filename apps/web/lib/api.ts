@@ -13,10 +13,7 @@ export function clearToken() {
   localStorage.removeItem('tf_token');
 }
 
-async function request<T>(
-  path: string,
-  options: RequestInit = {},
-): Promise<T> {
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -53,7 +50,9 @@ export const api = {
 
   traces: (query: Record<string, string | number> = {}) => {
     const params = new URLSearchParams();
-    Object.entries(query).forEach(([k, v]) => params.set(k, String(v)));
+    Object.entries(query).forEach(([k, v]) => {
+      if (v !== '' && v !== undefined && v !== null) params.set(k, String(v));
+    });
     return request<{ items: any[]; total: number }>(`/traces?${params}`);
   },
 
@@ -62,4 +61,13 @@ export const api = {
   datasets: () => request<any[]>('/evaluations/datasets'),
   runs: () => request<any[]>('/evaluations/runs'),
   run: (id: string) => request<any>(`/evaluations/runs/${id}`),
+
+  listApiKeys: () => request<any[]>('/auth/api-keys'),
+  createApiKey: (name: string) =>
+    request<any>('/auth/api-keys', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  revokeApiKey: (id: string) =>
+    request<any>(`/auth/api-keys/${id}`, { method: 'DELETE' }),
 };

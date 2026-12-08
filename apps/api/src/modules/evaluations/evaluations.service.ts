@@ -6,12 +6,8 @@ import {
   AddDatasetItemDto,
 } from './dto/evaluation.dto';
 
-/**
- * Simple evaluation metrics (portfolio-ready).
- * In production you would call an LLM-as-judge or use RAGAS / DeepEval.
- * The structure is ready for that upgrade.
- */
-function computeMetrics(params: {
+/** Heuristic metrics (always available). */
+function computeHeuristicMetrics(params: {
   question: string;
   generatedAnswer: string | null;
   context: string | null;
@@ -25,6 +21,7 @@ function computeMetrics(params: {
       answerRelevance: 0,
       hallucinationScore: 1,
       hasAnswer: false,
+      judge: 'heuristic' as const,
     };
   }
 
@@ -32,8 +29,6 @@ function computeMetrics(params: {
   const contextLower = (context || '').toLowerCase();
   const refLower = (referenceAnswer || '').toLowerCase();
 
-  // Very simple heuristics for demo (replace with LLM judge later)
-  // Faithfulness: overlap of answer tokens that appear in context
   let faithfulness = 0.5;
   if (context) {
     const answerTokens = new Set(answerLower.split(/\s+/).filter((t) => t.length > 3));
@@ -45,7 +40,6 @@ function computeMetrics(params: {
     faithfulness = answerTokens.size > 0 ? overlap / answerTokens.size : 0;
   }
 
-  // Answer relevance vs reference
   let answerRelevance = 0.5;
   if (referenceAnswer) {
     const answerTokens = new Set(answerLower.split(/\s+/).filter((t) => t.length > 3));
@@ -54,10 +48,10 @@ function computeMetrics(params: {
     answerTokens.forEach((t) => {
       if (refTokens.has(t)) overlap++;
     });
-    answerRelevance = answerTokens.size > 0 ? Math.min(1, (overlap / answerTokens.size) * 1.2) : 0;
+    answerRelevance =
+      answerTokens.size > 0 ? Math.min(1, (overlap / answerTokens.size) * 1.2) : 0;
   }
 
-  // Hallucination score (1 = likely hallucinated)
   const hallucinationScore = Math.max(0, 1 - faithfulness);
 
   return {
@@ -65,14 +59,104 @@ function computeMetrics(params: {
     answerRelevance: Number(answerRelevance.toFixed(3)),
     hallucinationScore: Number(hallucinationScore.toFixed(3)),
     hasAnswer: true,
+    judge: 'heuristic' as const,
   };
+}
+
+/**
+ * Optional LLM-as-judge via Groq or Gemini.
+ * Set GROQ_API_KEY or GEMINI_API_KEY in env to enable.
+ * Falls back to heuristic on missing key / errors.
+ */
+async function computeLlmJudgeMetrics(params: {
+  question: string;
+  generatedAnswer: string | null;
+  context: string | null;
+  referenceAnswer: string | null;
+}): Promise<ReturnType<typeof computeHeuristicMetrics> & { rawJudge?: string }> {
+  const { question, generatedAnswer, context, referenceAnswer } = params;
+  if (!generatedAnswer) return computeHeuristicMetrics(params);
+
+  const groqKey = process.env.GROQ_API_KEY;
+  const geminiKey = process.env.GEMINI_API_KEY;
+
+  if (!groqKey && !geminiKey) {
+    return computeHeuristicMetrics(params);
+  }
+
+  const judgePrompt = `You are an evaluation judge for RAG/LLM answers.
+Score the generated answer on a 0-1 scale.
+
+Question: ${question}
+Context: ${context || '(none)'}
+Reference answer: ${referenceAnswer || '(none)'}
+Generated answer: ${generatedAnswer}
+
+Return ONLY valid JSON with keys:
+- faithfulness: number 0-1 (how grounded in context)
+- answerRelevance: number 0-1 (how relevant / correct vs question and reference)
+- hallucinationScore: number 0-1 (1 = heavily hallucinated)
+- reason: short string`;
+
+  try {
+    let text = '';
+
+    if (groqKey) {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${groqKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: process.env.GROQ_JUDGE_MODEL || 'llama-3.1-8b-instant',
+          messages: [
+            { role: 'system', content: 'You output only valid JSON.' },
+            { role: 'user', content: judgePrompt },
+          ],
+          temperature: 0,
+          response_format: { type: 'json_object' },
+        }),
+      });
+      if (!res.ok) throw new Error(`Groq ${res.status}`);
+      const data = await res.json();
+      text = data.choices?.[0]?.message?.content || '';
+    } else if (geminiKey) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_JUDGE_MODEL || 'gemini-2.0-flash'}:generateContent?key=${geminiKey}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: judgePrompt }] }],
+          generationConfig: { temperature: 0, responseMimeType: 'application/json' },
+        }),
+      });
+      if (!res.ok) throw new Error(`Gemini ${res.status}`);
+      const data = await res.json();
+      text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    }
+
+    const parsed = JSON.parse(text);
+    const clamp = (n: any) => Math.max(0, Math.min(1, Number(n) || 0));
+
+    return {
+      faithfulness: Number(clamp(parsed.faithfulness).toFixed(3)),
+      answerRelevance: Number(clamp(parsed.answerRelevance).toFixed(3)),
+      hallucinationScore: Number(clamp(parsed.hallucinationScore).toFixed(3)),
+      hasAnswer: true,
+      judge: groqKey ? ('groq' as const) : ('gemini' as const),
+      rawJudge: text,
+    };
+  } catch (err) {
+    console.warn('LLM judge failed, falling back to heuristic:', (err as Error).message);
+    return computeHeuristicMetrics(params);
+  }
 }
 
 @Injectable()
 export class EvaluationsService {
   constructor(private prisma: PrismaService) {}
 
-  // ---------- Datasets ----------
   async createDataset(dto: CreateDatasetDto) {
     return this.prisma.evaluationDataset.create({
       data: {
@@ -92,35 +176,34 @@ export class EvaluationsService {
   async getDataset(id: string) {
     const ds = await this.prisma.evaluationDataset.findUnique({
       where: { id },
-      include: { items: true, runs: { orderBy: { createdAt: 'desc' }, take: 10 } },
+      include: { items: true },
     });
     if (!ds) throw new NotFoundException('Dataset not found');
     return ds;
   }
 
   async addItem(datasetId: string, dto: AddDatasetItemDto) {
-    await this.getDataset(datasetId);
+    const ds = await this.prisma.evaluationDataset.findUnique({ where: { id: datasetId } });
+    if (!ds) throw new NotFoundException('Dataset not found');
+
     return this.prisma.evaluationItem.create({
       data: {
         datasetId,
         question: dto.question,
         context: dto.context,
         answer: dto.answer,
-        metadata: dto.metadata || {},
+        metadata: dto.metadata ?? undefined,
       },
     });
   }
 
-  // ---------- Runs ----------
   async createRun(dto: CreateEvaluationRunDto) {
     const dataset = await this.prisma.evaluationDataset.findUnique({
       where: { id: dto.datasetId },
       include: { items: true },
     });
     if (!dataset) throw new NotFoundException('Dataset not found');
-    if (dataset.items.length === 0) {
-      throw new BadRequestException('Dataset has no items');
-    }
+    if (!dataset.items.length) throw new BadRequestException('Dataset has no items');
 
     const run = await this.prisma.evaluationRun.create({
       data: {
@@ -129,21 +212,15 @@ export class EvaluationsService {
         model: dto.model,
         provider: dto.provider,
         promptVersion: dto.promptVersion,
-        config: dto.config || {},
+        config: dto.config ?? undefined,
         status: 'pending',
       },
     });
 
-    // For portfolio: run evaluation synchronously with provided answers or simple mock.
-    // In real system this would be a background job that calls your RAG / agent.
     return this.executeRun(run.id, dto.generatedAnswers);
   }
 
-  /**
-   * generatedAnswers: optional map of itemId -> generated answer.
-   * If not provided we use a placeholder to demonstrate the metrics pipeline.
-   */
-  async executeRun(
+  private async executeRun(
     runId: string,
     generatedAnswers?: Record<string, string>,
   ) {
@@ -158,25 +235,39 @@ export class EvaluationsService {
       data: { status: 'running', startedAt: new Date() },
     });
 
-    const itemResults: any[] = [];
+    const useLlm =
+      process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY
+        ? true
+        : false;
+
     let totalFaithfulness = 0;
     let totalRelevance = 0;
     let totalHallucination = 0;
     let answered = 0;
+    let judgeUsed = 'heuristic';
 
     for (const item of run.dataset.items) {
       const generated =
         generatedAnswers?.[item.id] ||
         `Placeholder answer for: ${item.question.slice(0, 60)}... (replace with real generation)`;
 
-      const metrics = computeMetrics({
-        question: item.question,
-        generatedAnswer: generated,
-        context: item.context,
-        referenceAnswer: item.answer,
-      });
+      const metrics = useLlm
+        ? await computeLlmJudgeMetrics({
+            question: item.question,
+            generatedAnswer: generated,
+            context: item.context,
+            referenceAnswer: item.answer,
+          })
+        : computeHeuristicMetrics({
+            question: item.question,
+            generatedAnswer: generated,
+            context: item.context,
+            referenceAnswer: item.answer,
+          });
 
-      const result = await this.prisma.evaluationResult.create({
+      judgeUsed = (metrics as any).judge || judgeUsed;
+
+      await this.prisma.evaluationResult.create({
         data: {
           runId,
           itemId: item.id,
@@ -189,7 +280,6 @@ export class EvaluationsService {
         },
       });
 
-      itemResults.push(result);
       if (metrics.hasAnswer) {
         totalFaithfulness += metrics.faithfulness;
         totalRelevance += metrics.answerRelevance;
@@ -205,10 +295,10 @@ export class EvaluationsService {
       avgFaithfulness: Number((totalFaithfulness / n).toFixed(3)),
       avgAnswerRelevance: Number((totalRelevance / n).toFixed(3)),
       avgHallucinationScore: Number((totalHallucination / n).toFixed(3)),
-      // You can add toolSuccessRate, latency percentiles, cost, etc.
+      judge: judgeUsed,
     };
 
-    const updated = await this.prisma.evaluationRun.update({
+    return this.prisma.evaluationRun.update({
       where: { id: runId },
       data: {
         status: 'completed',
@@ -217,8 +307,6 @@ export class EvaluationsService {
       },
       include: { itemResults: true },
     });
-
-    return updated;
   }
 
   async listRuns(datasetId?: string) {

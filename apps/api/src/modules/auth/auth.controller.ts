@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, UseGuards, Request } from '@nestjs/common';
+import { Body, Controller, Get, Post, Delete, Param, UseGuards, Request } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags, ApiOperation } from '@nestjs/swagger';
 import { AuthService } from './auth.service';
 import { RegisterDto, LoginDto, CreateApiKeyDto } from './dto/auth.dto';
@@ -43,5 +43,13 @@ export class AuthController {
   @ApiOperation({ summary: 'List your API keys' })
   listApiKeys(@Request() req: any) {
     return this.auth.listApiKeys(req.user.id);
+  }
+
+  @Delete('api-keys/:id')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Revoke an API key' })
+  revokeApiKey(@Request() req: any, @Param('id') id: string) {
+    return this.auth.revokeApiKey(req.user.id, id);
   }
 }

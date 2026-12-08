@@ -64,6 +64,15 @@ export class TracesService {
       if (query.to) where.createdAt.lte = new Date(query.to);
     }
 
+    if ((query as any).q) {
+      const q = String((query as any).q);
+      where.OR = [
+        { prompt: { contains: q, mode: 'insensitive' } },
+        { completion: { contains: q, mode: 'insensitive' } },
+        { traceId: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+
     const [items, total] = await Promise.all([
       this.prisma.trace.findMany({
         where,
@@ -146,6 +155,18 @@ export class TracesService {
       byProvider[p].cost = Number(byProvider[p].cost.toFixed(6));
     }
 
+    const buckets = [
+      { label: '0-200', min: 0, max: 200 },
+      { label: '200-500', min: 200, max: 500 },
+      { label: '500-1000', min: 500, max: 1000 },
+      { label: '1000-2000', min: 1000, max: 2000 },
+      { label: '2000+', min: 2000, max: Infinity },
+    ];
+    const latencyBuckets = buckets.map((b) => ({
+      label: b.label,
+      count: latencies.filter((l) => l >= b.min && l < b.max).length,
+    }));
+
     return {
       totalTraces: traces.length,
       successRate: Number(((successCount / traces.length) * 100).toFixed(2)),
@@ -156,6 +177,7 @@ export class TracesService {
       totalTokens: traces.reduce((s, t) => s + t.totalTokens, 0),
       byModel,
       byProvider,
+      latencyBuckets,
     };
   }
 }
