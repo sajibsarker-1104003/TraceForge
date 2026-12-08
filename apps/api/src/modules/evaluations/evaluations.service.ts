@@ -6,13 +6,24 @@ import {
   AddDatasetItemDto,
 } from './dto/evaluation.dto';
 
+type JudgeKind = 'heuristic' | 'groq' | 'gemini';
+
+interface JudgeMetrics {
+  faithfulness: number;
+  answerRelevance: number;
+  hallucinationScore: number;
+  hasAnswer: boolean;
+  judge: JudgeKind;
+  rawJudge?: string;
+}
+
 /** Heuristic metrics (always available). */
 function computeHeuristicMetrics(params: {
   question: string;
   generatedAnswer: string | null;
   context: string | null;
   referenceAnswer: string | null;
-}) {
+}): JudgeMetrics {
   const { generatedAnswer, context, referenceAnswer } = params;
 
   if (!generatedAnswer) {
@@ -73,7 +84,7 @@ async function computeLlmJudgeMetrics(params: {
   generatedAnswer: string | null;
   context: string | null;
   referenceAnswer: string | null;
-}): Promise<ReturnType<typeof computeHeuristicMetrics> & { rawJudge?: string }> {
+}): Promise<JudgeMetrics> {
   const { question, generatedAnswer, context, referenceAnswer } = params;
   if (!generatedAnswer) return computeHeuristicMetrics(params);
 
@@ -144,7 +155,7 @@ Return ONLY valid JSON with keys:
       answerRelevance: Number(clamp(parsed.answerRelevance).toFixed(3)),
       hallucinationScore: Number(clamp(parsed.hallucinationScore).toFixed(3)),
       hasAnswer: true,
-      judge: groqKey ? ('groq' as const) : ('gemini' as const),
+      judge: groqKey ? 'groq' : 'gemini',
       rawJudge: text,
     };
   } catch (err) {
